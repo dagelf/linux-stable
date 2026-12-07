@@ -2290,7 +2290,7 @@ void raid56_parity_recover(struct bio *bio, struct btrfs_io_context *bioc,
 	start_async_work(rbio, recover_rbio_work);
 }
 
-static void fill_data_csums(struct btrfs_raid_bio *rbio)
+static int fill_data_csums(struct btrfs_raid_bio *rbio)
 {
 	struct btrfs_fs_info *fs_info = rbio->bioc->fs_info;
 	struct btrfs_root *csum_root;
@@ -2315,7 +2315,7 @@ static void fill_data_csums(struct btrfs_raid_bio *rbio)
 	 */
 	if (!(rbio->bioc->map_type & BTRFS_BLOCK_GROUP_DATA) ||
 	    rbio->bioc->map_type & BTRFS_BLOCK_GROUP_METADATA)
-		return;
+		return 0;
 
 	rbio->csum_buf = kzalloc(rbio->nr_data * rbio->stripe_nsectors *
 				 fs_info->csum_size, GFP_NOFS);
@@ -2341,22 +2341,19 @@ static void fill_data_csums(struct btrfs_raid_bio *rbio)
 		goto error;
 	if (bitmap_empty(rbio->csum_bitmap, len >> fs_info->sectorsize_bits))
 		goto no_csum;
-	return;
+	return 0;
 
 error:
-	/*
-	 * We failed to allocate memory or grab the csum, but it's not fatal,
-	 * we can still continue.  But better to warn users that RMW is no
-	 * longer safe for this particular sub-stripe write.
-	 */
+	/* Do not write parity after failing to obtain verification data. */
 	btrfs_warn_rl(fs_info,
-"sub-stripe write for full stripe %llu is not safe, failed to get csum: %d",
+"aborting sub-stripe write for full stripe %llu, failed to get csum: %d",
 			rbio->bioc->full_stripe_logical, ret);
 no_csum:
 	kfree(rbio->csum_buf);
 	bitmap_free(rbio->csum_bitmap);
 	rbio->csum_buf = NULL;
 	rbio->csum_bitmap = NULL;
+	return ret;
 }
 
 static int rmw_read_wait_recover(struct btrfs_raid_bio *rbio)
@@ -2370,7 +2367,9 @@ static int rmw_read_wait_recover(struct btrfs_raid_bio *rbio)
 	 * the csum_bitmap/csum_buf first, as our endio function will try to
 	 * verify the data sectors.
 	 */
-	fill_data_csums(rbio);
+	ret = fill_data_csums(rbio);
+	if (ret < 0)
+		return ret;
 
 	/*
 	 * Build a list of bios to read all sectors (including data and P/Q).
@@ -2885,12 +2884,12 @@ static int recover_scrub_rbio(struct btrfs_raid_bio *rbio)
 
 		if (is_data_stripe(rbio, faila))
 			dfail++;
-		else if (is_parity_stripe(faila))
+		else if (faila >= rbio->nr_data)
 			failp = faila;
 
 		if (is_data_stripe(rbio, failb))
 			dfail++;
-		else if (is_parity_stripe(failb))
+		else if (failb >= rbio->nr_data)
 			failp = failb;
 		/*
 		 * Because we can not use a scrubbing parity to repair the
