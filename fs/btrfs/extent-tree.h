@@ -18,6 +18,12 @@ struct btrfs_delayed_ref_head;
 struct btrfs_delayed_ref_root;
 struct btrfs_extent_inline_ref;
 
+enum btrfs_extent_purpose {
+	BTRFS_ALLOC_METADATA,
+	BTRFS_ALLOC_DATA,
+	BTRFS_ALLOC_BUFFERED_COW,
+};
+
 enum btrfs_extent_allocation_policy {
 	BTRFS_EXTENT_ALLOC_CLUSTERED,
 	BTRFS_EXTENT_ALLOC_ZONED,
@@ -137,7 +143,7 @@ int btrfs_alloc_logged_file_extent(struct btrfs_trans_handle *trans,
 				   struct btrfs_key *ins);
 int btrfs_reserve_extent(struct btrfs_root *root, u64 ram_bytes, u64 num_bytes,
 			 u64 min_alloc_size, u64 empty_size, u64 hint_byte,
-			 struct btrfs_key *ins, bool is_data, bool delalloc);
+			 struct btrfs_key *ins, enum btrfs_extent_purpose purpose, bool delalloc);
 int btrfs_inc_ref(struct btrfs_trans_handle *trans, struct btrfs_root *root,
 		  struct extent_buffer *buf, bool full_backref);
 int btrfs_dec_ref(struct btrfs_trans_handle *trans, struct btrfs_root *root,

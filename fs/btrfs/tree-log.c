@@ -7606,7 +7606,9 @@ static int btrfs_log_inode_parent(struct btrfs_trans_handle *trans,
 
 	trace_btrfs_log_inode_parent_enter(trans, inode);
 
-	if (btrfs_test_opt(fs_info, NOTREELOG)) {
+	/* A degraded reader must not need writable log replay after fsync. */
+	if (btrfs_test_opt(fs_info, NOTREELOG) ||
+	    btrfs_fs_compat_ro(fs_info, RAID6_WHOLE_STRIPE)) {
 		ret = BTRFS_LOG_FORCE_COMMIT;
 		goto out;
 	}

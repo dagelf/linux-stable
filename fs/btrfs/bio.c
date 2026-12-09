@@ -753,6 +753,11 @@ static bool btrfs_submit_chunk(struct btrfs_bio *bbio, int mirror_num)
 		goto end_bbio;
 	}
 
+	/* Keep repair/read mapping redundancy intact. Require every normal write. */
+	if (bioc && btrfs_op(bio) == BTRFS_MAP_WRITE &&
+	    btrfs_fs_compat_ro(fs_info, RAID6_WHOLE_STRIPE))
+		bioc->max_errors = 0;
+
 	/*
 	 * For fscrypt writes we will get the encrypted bio after we've remapped
 	 * our bio to the physical disk location, so we need to save the

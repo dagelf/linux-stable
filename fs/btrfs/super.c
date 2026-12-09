@@ -690,6 +690,17 @@ bool btrfs_check_options(const struct btrfs_fs_info *info,
 	     check_ro_option(info, *mount_opt, BTRFS_MOUNT_IGNORESUPERFLAGS, "ignoresuperflags")))
 		ret = false;
 
+	if (btrfs_fs_compat_ro(info, RAID6_WHOLE_STRIPE) &&
+	    !(flags & SB_RDONLY) &&
+	    (btrfs_raw_test_opt(*mount_opt, DEGRADED) ||
+	     btrfs_raw_test_opt(*mount_opt, NOBARRIER) ||
+	     btrfs_fs_incompat(info, MIXED_GROUPS) ||
+	     btrfs_fs_incompat(info, RAID_STRIPE_TREE) ||
+	     btrfs_fs_incompat(info, REMAP_TREE) || btrfs_is_zoned(info))) {
+		btrfs_err(info, "incompatible writable mount for whole-stripe RAID6");
+		return false;
+	}
+
 	if (btrfs_fs_compat_ro(info, FREE_SPACE_TREE) &&
 	    !btrfs_raw_test_opt(*mount_opt, FREE_SPACE_TREE) &&
 	    !btrfs_raw_test_opt(*mount_opt, CLEAR_CACHE)) {

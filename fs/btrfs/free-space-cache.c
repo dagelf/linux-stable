@@ -1990,6 +1990,21 @@ static int search_bitmap(struct btrfs_free_space_ctl *ctl,
 		}
 		next_zero = find_next_zero_bit(bitmap_info->bitmap,
 					       BITS_PER_BITMAP, i);
+		if (for_alloc && (ctl->block_group->flags & BTRFS_BLOCK_GROUP_RAID6) &&
+		    btrfs_fs_compat_ro(ctl->block_group->fs_info, RAID6_WHOLE_STRIPE)) {
+			u64 start = bitmap_info->offset - ctl->block_group->start + (u64)i * unit;
+			u32 width = ctl->block_group->full_stripe_len;
+			u32 rem;
+
+			div_u64_rem(start, width, &rem);
+			max_bits = max(max_bits, next_zero - i);
+			if (rem)
+				i += (width - rem) / unit;
+			if (i >= next_zero) {
+				i = next_zero;
+				continue;
+			}
+		}
 		extent_bits = next_zero - i;
 		if (extent_bits >= bits) {
 			found_bits = extent_bits;

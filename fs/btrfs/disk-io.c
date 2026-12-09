@@ -4002,6 +4002,8 @@ static int wait_dev_supers(struct btrfs_device *device, int max_mirrors)
 	}
 
 	errors += atomic_read(&device->sb_write_errors);
+	if (errors && btrfs_fs_compat_ro(device->fs_info, RAID6_WHOLE_STRIPE))
+		return -EIO;
 
 	if (unlikely(primary_failed || errors >= BTRFS_SUPER_PRIMARY_WRITE_ERROR)) {
 		btrfs_err(device->fs_info, "error writing primary super block to device %llu",
@@ -4108,7 +4110,8 @@ static int barrier_all_devices(struct btrfs_fs_info *info)
 	 * Checks flush failure of disks in order to determine the device
 	 * state.
 	 */
-	if (unlikely(errors_wait && !btrfs_check_rw_degradable(info, NULL)))
+	if (unlikely(errors_wait && (btrfs_fs_compat_ro(info, RAID6_WHOLE_STRIPE) ||
+				     !btrfs_check_rw_degradable(info, NULL))))
 		return -EIO;
 
 	return 0;
@@ -4174,7 +4177,15 @@ int write_all_supers(struct btrfs_trans_handle *trans)
 
 	mutex_lock(&fs_info->fs_devices->device_list_mutex);
 	head = &fs_info->fs_devices->devices;
-	max_errors = btrfs_super_num_devices(fs_info->super_copy) - 1;
+	max_errors = btrfs_fs_compat_ro(fs_info, RAID6_WHOLE_STRIPE) ? 0 :
+		btrfs_super_num_devices(fs_info->super_copy) - 1;
+
+	if (btrfs_fs_compat_ro(fs_info, RAID6_WHOLE_STRIPE) &&
+	    fs_info->fs_devices->missing_devices) {
+		mutex_unlock(&fs_info->fs_devices->device_list_mutex);
+		btrfs_abort_transaction(trans, -EIO);
+		return -EIO;
+	}
 
 	if (do_barriers) {
 		ret = barrier_all_devices(fs_info);

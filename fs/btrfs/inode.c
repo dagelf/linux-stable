@@ -1054,7 +1054,7 @@ static void submit_one_async_extent(struct async_chunk *async_chunk,
 	compressed_size = async_extent->cb->bbio.bio.bi_iter.bi_size;
 	ret = btrfs_reserve_extent(root, async_extent->ram_size,
 				   compressed_size, compressed_size,
-				   0, *alloc_hint, &ins, true, true);
+				   0, *alloc_hint, &ins, BTRFS_ALLOC_DATA, true);
 	if (ret) {
 		/*
 		 * We can't reserve contiguous space for the compressed size.
@@ -1196,10 +1196,13 @@ static int cow_one_range(struct btrfs_inode *inode, struct folio *locked_folio,
 	struct extent_map *em;
 	u32 cur_len = 0;
 	u64 cur_end;
+	enum btrfs_extent_purpose purpose = BTRFS_ALLOC_BUFFERED_COW;
 	int ret;
 
+	if (btrfs_is_free_space_inode(inode) || inode->flags & BTRFS_INODE_NODATASUM)
+		purpose = BTRFS_ALLOC_DATA;
 	ret = btrfs_reserve_extent(root, num_bytes, num_bytes, min_alloc_size,
-				   0, alloc_hint, ins, true, true);
+				   0, alloc_hint, ins, purpose, true);
 	if (ret < 0) {
 		*ret_alloc_size = cur_len;
 		return ret;
@@ -9200,7 +9203,7 @@ static int __btrfs_prealloc_file_range(struct inode *inode, int mode,
 		 */
 		cur_bytes = min(cur_bytes, last_alloc);
 		ret = btrfs_reserve_extent(root, cur_bytes, cur_bytes,
-				min_size, 0, *alloc_hint, &ins, true, false);
+				min_size, 0, *alloc_hint, &ins, BTRFS_ALLOC_DATA, false);
 		if (ret)
 			break;
 
@@ -10049,7 +10052,7 @@ ssize_t btrfs_do_encoded_write(struct kiocb *iocb, struct iov_iter *from,
 	}
 
 	ret = btrfs_reserve_extent(root, disk_num_bytes, disk_num_bytes,
-				   disk_num_bytes, 0, 0, &ins, true, true);
+				   disk_num_bytes, 0, 0, &ins, BTRFS_ALLOC_DATA, true);
 	if (ret)
 		goto out_delalloc_release;
 	extent_reserved = true;

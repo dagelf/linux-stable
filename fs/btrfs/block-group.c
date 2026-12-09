@@ -164,6 +164,11 @@ u64 btrfs_get_alloc_profile(struct btrfs_fs_info *fs_info, u64 orig_flags)
 	unsigned seq;
 	u64 flags;
 
+	/* Whole-row CoW explicitly selects RAID6. All generic requests use mirrors. */
+	if (btrfs_fs_compat_ro(fs_info, RAID6_WHOLE_STRIPE))
+		return (orig_flags & BTRFS_BLOCK_GROUP_TYPE_MASK) |
+			BTRFS_BLOCK_GROUP_RAID1C3;
+
 	do {
 		flags = orig_flags;
 		seq = read_seqbegin(&fs_info->profiles_lock);
@@ -363,7 +368,8 @@ struct btrfs_block_group *btrfs_inc_nocow_writers(struct btrfs_fs_info *fs_info,
 		return NULL;
 
 	spin_lock(&bg->lock);
-	if (bg->ro)
+	if (bg->ro || ((bg->flags & BTRFS_BLOCK_GROUP_RAID6) &&
+		       btrfs_fs_compat_ro(fs_info, RAID6_WHOLE_STRIPE)))
 		can_nocow = false;
 	else
 		atomic_inc(&bg->nocow_writers);

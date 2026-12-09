@@ -4975,6 +4975,13 @@ int btrfs_balance(struct btrfs_fs_info *fs_info,
 		goto out;
 	}
 
+	if (btrfs_fs_compat_ro(fs_info, RAID6_WHOLE_STRIPE) &&
+	    ((bctl->data.flags | bctl->meta.flags | bctl->sys.flags) &
+	     BTRFS_BALANCE_ARGS_CONVERT)) {
+		ret = -EOPNOTSUPP;
+		goto out;
+	}
+
 	allowed = btrfs_super_incompat_flags(fs_info->super_copy);
 	if (allowed & BTRFS_FEATURE_INCOMPAT_MIXED_GROUPS)
 		mixed = true;
@@ -8093,6 +8100,10 @@ bool btrfs_check_rw_degradable(struct btrfs_fs_info *fs_info,
 	struct btrfs_chunk_map *map;
 	u64 next_start;
 	bool ret = true;
+
+	if (btrfs_fs_compat_ro(fs_info, RAID6_WHOLE_STRIPE) &&
+	    (failing_dev || READ_ONCE(fs_info->fs_devices->missing_devices)))
+		return false;
 
 	map = btrfs_find_chunk_map(fs_info, 0, U64_MAX);
 	/* No chunk at all? Return false anyway */

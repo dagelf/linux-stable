@@ -4436,6 +4436,10 @@ static int prepare_allocation_clustered(struct btrfs_fs_info *fs_info,
 	 * disable clustering since we will likely not be able to find enough
 	 * space to create a cluster and induce latency trying.
 	 */
+	if (btrfs_fs_compat_ro(fs_info, RAID6_WHOLE_STRIPE)) {
+		ffe_ctl->use_cluster = false;
+		return 0;
+	}
 	if (space_info->max_extent_size) {
 		spin_lock(&space_info->lock);
 		if (space_info->max_extent_size &&
@@ -4531,6 +4535,15 @@ static int prepare_allocation(struct btrfs_fs_info *fs_info,
 	default:
 		BUG();
 	}
+}
+
+/* Unlike IS_ALIGNED(), a parity-row width need not be a power of two. */
+static bool row_aligned(u64 offset, u32 width)
+{
+	u32 remainder;
+
+	div_u64_rem(offset, width, &remainder);
+	return remainder == 0;
 }
 
 /*
@@ -4745,6 +4758,12 @@ have_block_group:
 		if (!find_free_extent_check_size_class(ffe_ctl, block_group))
 			goto loop;
 
+		if ((block_group->flags & BTRFS_BLOCK_GROUP_RAID6) &&
+		    btrfs_fs_compat_ro(fs_info, RAID6_WHOLE_STRIPE) &&
+		    (!block_group->full_stripe_len ||
+		     !row_aligned(ffe_ctl->num_bytes, block_group->full_stripe_len)))
+			goto loop;
+
 		bg_ret = NULL;
 		ret = do_allocation(block_group, ffe_ctl, &bg_ret);
 		if (ret > 0)
@@ -4758,6 +4777,16 @@ have_block_group:
 		/* Checks */
 		ffe_ctl->search_start = round_up(ffe_ctl->found_offset,
 						 fs_info->sectorsize);
+
+		/* Never expose a partial row even if a free-space backend changes. */
+		if ((block_group->flags & BTRFS_BLOCK_GROUP_RAID6) &&
+		    btrfs_fs_compat_ro(fs_info, RAID6_WHOLE_STRIPE) &&
+		    !row_aligned(ffe_ctl->found_offset - block_group->start,
+				 block_group->full_stripe_len)) {
+			btrfs_add_free_space_unused(block_group, ffe_ctl->found_offset,
+						    ffe_ctl->num_bytes);
+			goto loop;
+		}
 
 		/* move on to the next group */
 		if (ffe_ctl->search_start + ffe_ctl->num_bytes >
@@ -4877,17 +4906,35 @@ loop:
 int btrfs_reserve_extent(struct btrfs_root *root, u64 ram_bytes,
 			 u64 num_bytes, u64 min_alloc_size,
 			 u64 empty_size, u64 hint_byte,
-			 struct btrfs_key *ins, bool is_data, bool delalloc)
+			 struct btrfs_key *ins, enum btrfs_extent_purpose purpose, bool delalloc)
 {
 	struct btrfs_fs_info *fs_info = root->fs_info;
 	struct find_free_extent_ctl ffe_ctl = {};
 	bool final_tried = num_bytes == min_alloc_size;
+	bool is_data = purpose != BTRFS_ALLOC_METADATA;
+	u64 original_bytes = num_bytes;
 	u64 flags;
 	int ret;
 	bool for_treelog = (btrfs_root_id(root) == BTRFS_TREE_LOG_OBJECTID);
 	bool for_data_reloc = (btrfs_is_data_reloc_root(root) && is_data);
 
 	flags = get_alloc_profile_by_root(root, is_data);
+	if (purpose == BTRFS_ALLOC_BUFFERED_COW && !for_data_reloc &&
+	    btrfs_fs_compat_ro(fs_info, RAID6_WHOLE_STRIPE)) {
+		u64 ndev = READ_ONCE(fs_info->fs_devices->rw_devices);
+		u64 width = ndev >= 4 ? (ndev - 2) * BTRFS_STRIPE_LEN : 0;
+
+		/* A chunk can have fewer devices. Recheck its actual width below. */
+		if (width && num_bytes >= width) {
+			num_bytes = div64_u64(num_bytes, width) * width;
+			if (num_bytes >= min_alloc_size) {
+				ram_bytes = num_bytes;
+				flags = BTRFS_BLOCK_GROUP_DATA | BTRFS_BLOCK_GROUP_RAID6;
+			} else {
+				num_bytes = original_bytes;
+			}
+		}
+	}
 again:
 	WARN_ON(num_bytes < fs_info->sectorsize);
 
@@ -4905,6 +4952,12 @@ again:
 	if (!ret && !is_data) {
 		btrfs_dec_block_group_reservations(fs_info, ins->objectid);
 	} else if (ret == -ENOSPC) {
+		if ((flags & BTRFS_BLOCK_GROUP_RAID6) &&
+		    btrfs_fs_compat_ro(fs_info, RAID6_WHOLE_STRIPE)) {
+			flags = BTRFS_BLOCK_GROUP_DATA | BTRFS_BLOCK_GROUP_RAID1C3;
+			num_bytes = ram_bytes = original_bytes;
+			goto again;
+		}
 		if (!final_tried && ins->offset) {
 			num_bytes = min(num_bytes >> 1, ins->offset);
 			num_bytes = round_down(num_bytes,
@@ -5374,7 +5427,7 @@ struct extent_buffer *btrfs_alloc_tree_block(struct btrfs_trans_handle *trans,
 		return ERR_CAST(block_rsv);
 
 	ret = btrfs_reserve_extent(root, blocksize, blocksize, blocksize,
-				   empty_size, hint, &ins, false, false);
+				   empty_size, hint, &ins, BTRFS_ALLOC_METADATA, false);
 	if (ret)
 		goto out_unuse;
 
