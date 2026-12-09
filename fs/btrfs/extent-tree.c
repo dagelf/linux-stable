@@ -4573,7 +4573,8 @@ static bool row_aligned(u64 offset, u32 width)
  */
 static noinline int find_free_extent(struct btrfs_root *root,
 				     struct btrfs_key *ins,
-				     struct find_free_extent_ctl *ffe_ctl)
+				     struct find_free_extent_ctl *ffe_ctl,
+				     u64 *row_retry)
 {
 	struct btrfs_fs_info *fs_info = root->fs_info;
 	int ret = 0;
@@ -4582,6 +4583,7 @@ static noinline int find_free_extent(struct btrfs_root *root,
 	struct btrfs_space_info *space_info;
 	bool full_search = false;
 
+	*row_retry = 0;
 	WARN_ON(ffe_ctl->num_bytes < fs_info->sectorsize);
 
 	ffe_ctl->search_start = 0;
@@ -4759,10 +4761,20 @@ have_block_group:
 			goto loop;
 
 		if ((block_group->flags & BTRFS_BLOCK_GROUP_RAID6) &&
-		    btrfs_fs_compat_ro(fs_info, RAID6_WHOLE_STRIPE) &&
-		    (!block_group->full_stripe_len ||
-		     !row_aligned(ffe_ctl->num_bytes, block_group->full_stripe_len)))
-			goto loop;
+		    btrfs_fs_compat_ro(fs_info, RAID6_WHOLE_STRIPE)) {
+			const u32 width = block_group->full_stripe_len;
+			u64 rows;
+
+			if (!width)
+				goto loop;
+			/* After ENOSPC, try fewer whole rows of an actual chunk. */
+			rows = max(div_u64(ffe_ctl->num_bytes / 2, width),
+				   DIV_ROUND_UP_ULL(ffe_ctl->min_alloc_size, width));
+			if (rows * width < ffe_ctl->num_bytes)
+				*row_retry = max(*row_retry, rows * width);
+			if (!row_aligned(ffe_ctl->num_bytes, width))
+				goto loop;
+		}
 
 		bg_ret = NULL;
 		ret = do_allocation(block_group, ffe_ctl, &bg_ret);
@@ -4913,6 +4925,7 @@ int btrfs_reserve_extent(struct btrfs_root *root, u64 ram_bytes,
 	bool final_tried = num_bytes == min_alloc_size;
 	bool is_data = purpose != BTRFS_ALLOC_METADATA;
 	u64 original_bytes = num_bytes;
+	u64 row_retry;
 	u64 flags;
 	int ret;
 	bool for_treelog = (btrfs_root_id(root) == BTRFS_TREE_LOG_OBJECTID);
@@ -4948,17 +4961,18 @@ again:
 	ffe_ctl.for_treelog = for_treelog;
 	ffe_ctl.for_data_reloc = for_data_reloc;
 
-	ret = find_free_extent(root, ins, &ffe_ctl);
+	ret = find_free_extent(root, ins, &ffe_ctl, &row_retry);
 	if (!ret && !is_data) {
 		btrfs_dec_block_group_reservations(fs_info, ins->objectid);
 	} else if (ret == -ENOSPC) {
 		if ((flags & BTRFS_BLOCK_GROUP_RAID6) &&
 		    btrfs_fs_compat_ro(fs_info, RAID6_WHOLE_STRIPE)) {
-			flags = BTRFS_BLOCK_GROUP_DATA | BTRFS_BLOCK_GROUP_RAID1C3;
-			num_bytes = ram_bytes = original_bytes;
-			goto again;
-		}
-		if (!final_tried && ins->offset) {
+			/* Preserve mirrored capacity for writes that require it. */
+			if (row_retry) {
+				num_bytes = ram_bytes = row_retry;
+				goto again;
+			}
+		} else if (!final_tried && ins->offset) {
 			num_bytes = min(num_bytes >> 1, ins->offset);
 			num_bytes = round_down(num_bytes,
 					       fs_info->sectorsize);
